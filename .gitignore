@@ -1,0 +1,18 @@
+# Środowisko wirtualne i cache Pythona
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Zmienne środowiskowe i dane tymczasowe
+.env
+data/raw/*
+!data/raw/.gitkeep
+
+# Edytory i system
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
