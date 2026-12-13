@@ -1,0 +1,98 @@
+import pytest
+
+from src.transform import (
+    OUTPUT_COLUMNS,
+    infer_experience_level,
+    normalize_technologies,
+    parse_salary,
+    transform_offers,
+)
+
+
+@pytest.mark.parametrize(
+    ("raw_salary", "expected"),
+    [
+        ("$120,000 - $150,000", (120000.0, 150000.0, "USD")),
+        ("$80k - $100k", (80000.0, 100000.0, "USD")),
+        ("USD 50 - 60k", (50000.0, 60000.0, "USD")),
+        ("CAD $100,000 - $120,000", (100000.0, 120000.0, "CAD")),
+        ("AUD $90k - $110k", (90000.0, 110000.0, "AUD")),
+        ("$800 - $900 per month", (800.0, 900.0, "USD")),
+        ("€70,000", (70000.0, 70000.0, "EUR")),
+        ("$120,000 + 401k", (120000.0, 120000.0, "USD")),
+        ("USD 120,000 base + USD 5,000 signing bonus", (120000.0, 120000.0, "USD")),
+        ("$100,000 - $120,000 + $10,000 bonus", (100000.0, 120000.0, "USD")),
+        ("$50 - $60 / hour", (None, None, None)),
+        ("Competitive salary", (None, None, None)),
+        (None, (None, None, None)),
+    ],
+)
+def test_parse_salary(raw_salary: str | None, expected: tuple) -> None:
+    assert parse_salary(raw_salary) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Python Intern", "intern"),
+        ("Junior Backend Engineer", "junior"),
+        ("Senior Data Engineer", "senior"),
+        ("Python Developer", "mid"),
+    ],
+)
+def test_infer_experience_level(title: str, expected: str) -> None:
+    assert infer_experience_level(title) == expected
+
+
+def test_normalize_technologies_handles_aliases_and_invalid_items() -> None:
+    raw_tags = ["JS", "JavaScript", " postgres ", None, 123, "", "K8s"]
+    assert normalize_technologies(raw_tags) == [
+        "javascript",
+        "postgresql",
+        "kubernetes",
+    ]
+
+
+def test_transform_offers_empty_input() -> None:
+    df = transform_offers([])
+    assert df.empty
+    assert list(df.columns) == OUTPUT_COLUMNS
+
+
+def test_transform_offers_missing_optional_columns_and_duplicates() -> None:
+    raw_jobs = [
+        {"id": 101, "title": "Junior Python Dev", "company_name": "Acme"},
+        {"id": 101, "title": "Junior Python Dev", "company_name": "Acme"},
+    ]
+    df = transform_offers(raw_jobs)
+    assert len(df) == 1
+    assert df.iloc[0]["location"] == "Remote"
+    assert df.iloc[0]["job_type"] == "unknown"
+    assert df.iloc[0]["technologies"] == []
+
+
+def test_transform_offers_keeps_valid_duplicate_when_first_is_incomplete() -> None:
+    raw_jobs = [
+        {"id": 202, "title": None, "company_name": "Acme"},
+        {"id": 202, "title": "   ", "company_name": "Acme"},
+        {"id": 202, "title": "Backend Engineer", "company_name": "Acme"},
+    ]
+    df = transform_offers(raw_jobs)
+    assert len(df) == 1
+    assert df.iloc[0]["external_id"] == 202
+    assert df.iloc[0]["title"] == "Backend Engineer"
+
+
+def test_transform_offers_drops_whitespace_only_required_fields() -> None:
+    raw_jobs = [
+        {"id": 301, "title": "   ", "company_name": "Acme"},
+        {"id": 302, "title": "Data Engineer", "company_name": "   "},
+    ]
+    df = transform_offers(raw_jobs)
+    assert df.empty
+    assert list(df.columns) == OUTPUT_COLUMNS
+
+
+def test_transform_offers_raises_on_missing_required_columns() -> None:
+    with pytest.raises(ValueError, match="Missing required columns"):
+        transform_offers([{"id": 1, "title": "Developer"}])
