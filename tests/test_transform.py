@@ -148,3 +148,53 @@ def test_run_transform_falls_back_when_nbp_fails(
     assert df.iloc[0]["salary_min"] == 80000.0
     assert df.iloc[0]["salary_min_pln"] is None
     assert df.iloc[0]["salary_max_pln"] is None
+
+
+def test_transform_justjoin_offers_filters_converted_currencies() -> None:
+    raw_jobs = [
+        {
+            "guid": "abc-123",
+            "slug": "acme-python-dev-krakow",
+            "title": "Python Developer",
+            "companyName": "Acme Poland",
+            "experienceLevel": "junior",
+            "city": "Kraków",
+            "workplaceType": "hybrid",
+            "workingTime": "b2b_contract",
+            "publishedAt": "2026-12-16T12:00:00Z",
+            "employmentTypes": [
+                {
+                    "from": 15000.0,
+                    "to": 18000.0,
+                    "currency": "PLN",
+                    "currencySource": "original",
+                    "type": "b2b",
+                },
+                {
+                    "from": 3600.0,
+                    "to": 4300.0,
+                    "currency": "EUR",
+                    "currencySource": "conversion",
+                    "type": "b2b",
+                },
+            ],
+            "requiredSkills": [{"name": "Python"}, {"name": "Postgres"}],
+            "niceToHaveSkills": [{"name": "Docker"}],
+        }
+    ]
+
+    df = transform_offers(raw_jobs, source="justjoinit", fx_rates={"PLN": 1.0})
+
+    assert len(df) == 1
+    row = df.iloc[0]
+    assert row["source"] == "justjoinit"
+    assert row["external_id"] == "abc-123"
+    assert row["experience_level"] == "junior"
+    assert row["location"] == "Kraków (hybrid)"
+    assert row["job_type"] == "b2b"
+    assert row["salary_min"] == 15000.0
+    assert row["salary_max"] == 18000.0
+    assert row["salary_currency"] == "PLN"
+    assert row["salary_min_pln"] == 15000.0
+    assert row["technologies"] == ["python", "postgresql", "docker"]
+    assert row["url"] == "https://justjoin.it/job-offer/acme-python-dev-krakow"

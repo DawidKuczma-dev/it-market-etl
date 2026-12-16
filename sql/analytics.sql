@@ -81,3 +81,14 @@ FROM job_offers
 GROUP BY 1, 2
 ORDER BY offers DESC, location
 LIMIT 10;
+
+-- Comparison by data source
+SELECT
+    source,
+    COUNT(*) AS offers,
+    COUNT(salary_min_pln) AS with_salary,
+    ROUND(COUNT(salary_min_pln) * 100.0 / NULLIF(COUNT(*), 0), 1) AS with_salary_pct,
+    ROUND(AVG((salary_min_pln + COALESCE(salary_max_pln, salary_min_pln)) / 2.0), 2) AS avg_pln
+FROM job_offers
+GROUP BY source
+ORDER BY offers DESC;

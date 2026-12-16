@@ -1,18 +1,20 @@
 import logging
-from datetime import datetime
+from pathlib import Path
 
 import pandas as pd
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine
 
 from src.config import DATABASE_URL
-from src.transform import run_transform
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+SQL_DIR = Path(__file__).resolve().parent.parent / "sql"
+MIGRATIONS_DIR = SQL_DIR / "migrations"
 
 
 def get_engine(db_url: str = DATABASE_URL) -> Engine:
@@ -47,10 +49,10 @@ def _upsert_company(conn: Connection, company_name: str) -> int:
 
 
 def _upsert_job_offer(conn: Connection, company_id: int, row: dict) -> int:
-    """Insert a new job offer or update an existing one by external_id."""
     query = text(
         """
         INSERT INTO job_offers (
+            source,
             external_id,
             company_id,
             title,
@@ -66,6 +68,7 @@ def _upsert_job_offer(conn: Connection, company_id: int, row: dict) -> int:
             url
         )
         VALUES (
+            :source,
             :external_id,
             :company_id,
             :title,
@@ -80,7 +83,7 @@ def _upsert_job_offer(conn: Connection, company_id: int, row: dict) -> int:
             :published_at,
             :url
         )
-        ON CONFLICT (external_id) DO UPDATE SET
+        ON CONFLICT (source, external_id) DO UPDATE SET
             company_id = EXCLUDED.company_id,
             title = EXCLUDED.title,
             experience_level = EXCLUDED.experience_level,
@@ -98,6 +101,7 @@ def _upsert_job_offer(conn: Connection, company_id: int, row: dict) -> int:
         """
     )
     params = {
+        "source": str(row.get("source") or "remotive"),
         "external_id": str(row["external_id"]),
         "company_id": company_id,
         "title": row["title"],
@@ -145,16 +149,33 @@ def _sync_offer_technologies(
         conn.execute(link_tech, {"offer_id": offer_id, "technology_id": tech_id})
 
 
+def apply_migrations(conn: Connection, migrations_dir: Path = MIGRATIONS_DIR) -> None:
+    """Apply idempotent schema and migration SQL scripts on PostgreSQL."""
+    if conn.dialect.name != "postgresql":
+        return
+
+    init_file = SQL_DIR / "init.sql"
+    if init_file.exists():
+        conn.execute(text(init_file.read_text(encoding="utf-8")))
+
+    if migrations_dir.exists():
+        for migration_file in sorted(migrations_dir.glob("*.sql")):
+            logger.info("Applying database migration: %s", migration_file.name)
+            conn.execute(text(migration_file.read_text(encoding="utf-8")))
+
+
 def load_offers(df: pd.DataFrame, engine: Engine | None = None) -> int:
     """Load transformed job offers, companies, and technologies into PostgreSQL."""
-    if df.empty:
-        logger.warning("Received an empty DataFrame. Nothing to load.")
-        return 0
-
     db_engine = engine or get_engine()
-    loaded_count = 0
 
     with db_engine.begin() as conn:
+        apply_migrations(conn)
+
+        if df.empty:
+            logger.warning("Received an empty DataFrame. Nothing to load.")
+            return 0
+
+        loaded_count = 0
         for row in df.to_dict(orient="records"):
             company_id = _upsert_company(conn, row["company_name"])
             offer_id = _upsert_job_offer(conn, company_id, row)
@@ -164,9 +185,3 @@ def load_offers(df: pd.DataFrame, engine: Engine | None = None) -> int:
 
     logger.info("Successfully upserted %d job offers into PostgreSQL.", loaded_count)
     return loaded_count
-
-
-if __name__ == "__main__":
-    transformed_df = run_transform()
-    count = load_offers(transformed_df)
-    print(f"Loaded {count} offers into database at {datetime.now():%Y-%m-%d %H:%M:%S}.")

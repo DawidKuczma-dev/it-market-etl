@@ -1,7 +1,7 @@
 import logging
 import math
 
-import httpx
+from src.http_client import get_json_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -14,10 +14,7 @@ def fetch_nbp_rates(
 ) -> dict[str, float]:
     """Fetch mid exchange rates against PLN from NBP Table A."""
     logger.info("Fetching NBP exchange rates from %s", url)
-    with httpx.Client(timeout=timeout) as client:
-        response = client.get(url, params={"format": "json"})
-        response.raise_for_status()
-        payload = response.json()
+    payload = get_json_with_retry(url, params={"format": "json"}, timeout=timeout)
 
     if not isinstance(payload, list) or not payload or not isinstance(payload[0], dict):
         raise ValueError("Unexpected response format from NBP API.")
