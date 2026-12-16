@@ -60,6 +60,8 @@ def _upsert_job_offer(conn: Connection, company_id: int, row: dict) -> int:
             salary_min,
             salary_max,
             salary_currency,
+            salary_min_pln,
+            salary_max_pln,
             published_at,
             url
         )
@@ -73,6 +75,8 @@ def _upsert_job_offer(conn: Connection, company_id: int, row: dict) -> int:
             :salary_min,
             :salary_max,
             :salary_currency,
+            :salary_min_pln,
+            :salary_max_pln,
             :published_at,
             :url
         )
@@ -85,6 +89,8 @@ def _upsert_job_offer(conn: Connection, company_id: int, row: dict) -> int:
             salary_min = EXCLUDED.salary_min,
             salary_max = EXCLUDED.salary_max,
             salary_currency = EXCLUDED.salary_currency,
+            salary_min_pln = EXCLUDED.salary_min_pln,
+            salary_max_pln = EXCLUDED.salary_max_pln,
             published_at = EXCLUDED.published_at,
             url = EXCLUDED.url,
             updated_at = CURRENT_TIMESTAMP
@@ -101,6 +107,8 @@ def _upsert_job_offer(conn: Connection, company_id: int, row: dict) -> int:
         "salary_min": _to_sql_scalar(row.get("salary_min")),
         "salary_max": _to_sql_scalar(row.get("salary_max")),
         "salary_currency": _to_sql_scalar(row.get("salary_currency")),
+        "salary_min_pln": _to_sql_scalar(row.get("salary_min_pln")),
+        "salary_max_pln": _to_sql_scalar(row.get("salary_max_pln")),
         "published_at": _to_sql_scalar(row.get("published_at")),
         "url": _to_sql_scalar(row.get("url")),
     }

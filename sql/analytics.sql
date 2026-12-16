@@ -22,18 +22,16 @@ ORDER BY offers DESC, t.name
 LIMIT 15;
 
 
--- Salary ranges by experience level
+-- Salary ranges in PLN by experience level
 SELECT
     experience_level,
-    salary_currency AS currency,
     COUNT(*) AS offers,
-    ROUND(MIN(salary_min), 2) AS min_salary,
-    ROUND(AVG((salary_min + COALESCE(salary_max, salary_min)) / 2.0), 2) AS avg_salary,
-    ROUND(MAX(COALESCE(salary_max, salary_min)), 2) AS max_salary
+    ROUND(MIN(salary_min_pln), 2) AS min_pln,
+    ROUND(AVG((salary_min_pln + COALESCE(salary_max_pln, salary_min_pln)) / 2.0), 2) AS avg_pln,
+    ROUND(MAX(COALESCE(salary_max_pln, salary_min_pln)), 2) AS max_pln
 FROM job_offers
-WHERE salary_min IS NOT NULL
-  AND salary_currency IS NOT NULL
-GROUP BY experience_level, salary_currency
+WHERE salary_min_pln IS NOT NULL
+GROUP BY experience_level
 ORDER BY
     CASE experience_level
         WHEN 'intern' THEN 1
@@ -41,23 +39,21 @@ ORDER BY
         WHEN 'mid' THEN 3
         WHEN 'senior' THEN 4
         ELSE 5
-    END,
-    offers DESC;
+    END;
 
 
--- Average USD salary per technology
+-- Average PLN salary per technology
 SELECT
     t.name AS technology,
     COUNT(j.id) AS offers,
-    ROUND(AVG((j.salary_min + COALESCE(j.salary_max, j.salary_min)) / 2.0), 2) AS avg_usd,
-    ROUND(MAX(COALESCE(j.salary_max, j.salary_min)), 2) AS max_usd
+    ROUND(AVG((j.salary_min_pln + COALESCE(j.salary_max_pln, j.salary_min_pln)) / 2.0), 2) AS avg_pln,
+    ROUND(MAX(COALESCE(j.salary_max_pln, j.salary_min_pln)), 2) AS max_pln
 FROM technologies t
 JOIN offer_technologies ot ON t.id = ot.technology_id
 JOIN job_offers j ON ot.offer_id = j.id
-WHERE j.salary_currency = 'USD'
-  AND j.salary_min IS NOT NULL
+WHERE j.salary_min_pln IS NOT NULL
 GROUP BY t.id, t.name
-ORDER BY avg_usd DESC, offers DESC
+ORDER BY avg_pln DESC, offers DESC
 LIMIT 15;
 
 
