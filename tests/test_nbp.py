@@ -5,7 +5,7 @@ import pytest
 from src.nbp import NBP_TABLE_A_URL, convert_to_pln, fetch_nbp_rates
 
 
-@patch("src.nbp.httpx.Client")
+@patch("src.http_client.httpx.Client")
 def test_fetch_nbp_rates_parses_table_a(mock_client_cls: MagicMock) -> None:
     mock_response = MagicMock()
     mock_response.json.return_value = [
@@ -24,7 +24,7 @@ def test_fetch_nbp_rates_parses_table_a(mock_client_cls: MagicMock) -> None:
     rates = fetch_nbp_rates()
 
     assert rates == {"PLN": 1.0, "USD": 4.05, "EUR": 4.25}
-    mock_client_cls.assert_called_once_with(timeout=10.0)
+    assert mock_client_cls.call_args.kwargs["timeout"] == 10.0
     mock_client.get.assert_called_once_with(
         NBP_TABLE_A_URL,
         params={"format": "json"},
@@ -32,7 +32,7 @@ def test_fetch_nbp_rates_parses_table_a(mock_client_cls: MagicMock) -> None:
     mock_response.raise_for_status.assert_called_once()
 
 
-@patch("src.nbp.httpx.Client")
+@patch("src.http_client.httpx.Client")
 def test_fetch_nbp_rates_raises_on_empty_payload(mock_client_cls: MagicMock) -> None:
     mock_response = MagicMock()
     mock_response.json.return_value = []
