@@ -1,9 +1,12 @@
+from pathlib import Path
+from unittest.mock import MagicMock
+
 import pandas as pd
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
-from src.load import load_offers
+from src.load import apply_migrations, load_offers
 
 
 @pytest.fixture
@@ -26,8 +29,9 @@ def sqlite_engine() -> Engine:
                 """
                 CREATE TABLE job_offers (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    external_id TEXT UNIQUE NOT NULL,
-                    company_id INTEGER NOT NULL REFERENCES companies(id),
+                    source TEXT NOT NULL DEFAULT 'remotive',
+                    external_id TEXT NOT NULL,
+                    company_id INTEGER NOT NULL,
                     title TEXT NOT NULL,
                     experience_level TEXT,
                     location TEXT,
@@ -39,7 +43,9 @@ def sqlite_engine() -> Engine:
                     salary_max_pln REAL,
                     published_at TEXT,
                     url TEXT,
-                    updated_at TEXT
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (source, external_id)
                 );
                 """
             )
@@ -169,3 +175,73 @@ def test_load_offers_converts_nan_and_nat_to_null(sqlite_engine: Engine) -> None
 
 def test_load_offers_empty_dataframe(sqlite_engine: Engine) -> None:
     assert load_offers(pd.DataFrame(), engine=sqlite_engine) == 0
+
+
+def test_load_offers_allows_same_external_id_across_sources(
+    sqlite_engine: Engine,
+) -> None:
+    df = pd.DataFrame(
+        [
+            {
+                "source": "remotive",
+                "external_id": "shared-101",
+                "title": "Python Engineer",
+                "company_name": "Acme",
+                "experience_level": "mid",
+                "location": "Remote",
+                "job_type": "full_time",
+                "salary_min": None,
+                "salary_max": None,
+                "salary_currency": None,
+                "salary_min_pln": None,
+                "salary_max_pln": None,
+                "technologies": ["python"],
+                "published_at": pd.NaT,
+                "url": "https://remotive.com/101",
+            },
+            {
+                "source": "justjoinit",
+                "external_id": "shared-101",
+                "title": "Python Engineer PL",
+                "company_name": "Acme",
+                "experience_level": "mid",
+                "location": "Kraków (remote)",
+                "job_type": "b2b",
+                "salary_min": None,
+                "salary_max": None,
+                "salary_currency": None,
+                "salary_min_pln": None,
+                "salary_max_pln": None,
+                "technologies": ["python"],
+                "published_at": pd.NaT,
+                "url": "https://justjoin.it/101",
+            },
+        ]
+    )
+
+    assert load_offers(df, engine=sqlite_engine) == 2
+
+    with sqlite_engine.connect() as conn:
+        rows = conn.execute(
+            text("SELECT source, external_id FROM job_offers ORDER BY source")
+        ).fetchall()
+
+    assert rows == [("justjoinit", "shared-101"), ("remotive", "shared-101")]
+
+
+def test_apply_migrations_executes_sql_files_on_postgresql(tmp_path: Path) -> None:
+    migration_file = tmp_path / "001_test.sql"
+    migration_file.write_text(
+        "ALTER TABLE job_offers ADD COLUMN test_col INT;",
+        encoding="utf-8",
+    )
+
+    mock_conn = MagicMock()
+    mock_conn.dialect.name = "postgresql"
+
+    apply_migrations(mock_conn, migrations_dir=tmp_path)
+
+    executed_sql = [str(call.args[0]) for call in mock_conn.execute.call_args_list]
+    assert any(
+        "ALTER TABLE job_offers ADD COLUMN test_col INT;" in sql for sql in executed_sql
+    )

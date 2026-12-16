@@ -6,7 +6,8 @@ CREATE TABLE IF NOT EXISTS companies (
 
 CREATE TABLE IF NOT EXISTS job_offers (
     id SERIAL PRIMARY KEY,
-    external_id VARCHAR(100) UNIQUE NOT NULL,
+    source VARCHAR(50) NOT NULL DEFAULT 'remotive',
+    external_id VARCHAR(100) NOT NULL,
     company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
     title VARCHAR(255) NOT NULL,
     experience_level VARCHAR(50),
@@ -20,7 +21,8 @@ CREATE TABLE IF NOT EXISTS job_offers (
     published_at TIMESTAMPTZ,
     url TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (source, external_id)
 );
 
 CREATE TABLE IF NOT EXISTS technologies (
