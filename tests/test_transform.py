@@ -1,3 +1,8 @@
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
 import pytest
 
 from src.transform import (
@@ -5,6 +10,7 @@ from src.transform import (
     infer_experience_level,
     normalize_technologies,
     parse_salary,
+    run_transform,
     transform_offers,
 )
 
@@ -96,3 +102,49 @@ def test_transform_offers_drops_whitespace_only_required_fields() -> None:
 def test_transform_offers_raises_on_missing_required_columns() -> None:
     with pytest.raises(ValueError, match="Missing required columns"):
         transform_offers([{"id": 1, "title": "Developer"}])
+
+
+def test_transform_offers_converts_salary_to_pln() -> None:
+    raw_jobs = [
+        {
+            "id": "501",
+            "title": "Senior Python Developer",
+            "company_name": "Acme",
+            "salary": "$100,000 - $120,000",
+        }
+    ]
+    df = transform_offers(raw_jobs, fx_rates={"PLN": 1.0, "USD": 4.0})
+
+    assert df.iloc[0]["salary_min_pln"] == 400000.0
+    assert df.iloc[0]["salary_max_pln"] == 480000.0
+
+
+@pytest.mark.parametrize(
+    "error",
+    [httpx.HTTPError("NBP down"), ValueError("Invalid NBP payload")],
+)
+def test_run_transform_falls_back_when_nbp_fails(
+    error: Exception,
+    tmp_path: Path,
+) -> None:
+    raw_file = tmp_path / "remotive_jobs_20261215_120000.json"
+    raw_file.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "502",
+                    "title": "Backend Engineer",
+                    "company_name": "Beta",
+                    "salary": "$80,000",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    with patch("src.transform.fetch_nbp_rates", side_effect=error):
+        df = run_transform(file_path=raw_file)
+
+    assert df.iloc[0]["salary_min"] == 80000.0
+    assert df.iloc[0]["salary_min_pln"] is None
+    assert df.iloc[0]["salary_max_pln"] is None

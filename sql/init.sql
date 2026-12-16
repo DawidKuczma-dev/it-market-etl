@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS job_offers (
     salary_min NUMERIC(12, 2),
     salary_max NUMERIC(12, 2),
     salary_currency VARCHAR(10),
+    salary_min_pln NUMERIC(12, 2),
+    salary_max_pln NUMERIC(12, 2),
     published_at TIMESTAMPTZ,
     url TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),

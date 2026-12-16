@@ -35,6 +35,8 @@ def sqlite_engine() -> Engine:
                     salary_min REAL,
                     salary_max REAL,
                     salary_currency TEXT,
+                    salary_min_pln REAL,
+                    salary_max_pln REAL,
                     published_at TEXT,
                     url TEXT,
                     updated_at TEXT
@@ -79,6 +81,8 @@ def test_load_offers_inserts_and_is_idempotent(sqlite_engine: Engine) -> None:
                 "salary_min": 80000.0,
                 "salary_max": 100000.0,
                 "salary_currency": "USD",
+                "salary_min_pln": 320000.0,
+                "salary_max_pln": 400000.0,
                 "technologies": ["python", "postgresql"],
                 "published_at": pd.Timestamp("2026-12-01T10:00:00Z"),
                 "url": "https://example.com/101",
@@ -93,13 +97,16 @@ def test_load_offers_inserts_and_is_idempotent(sqlite_engine: Engine) -> None:
     df_updated = df.copy()
     df_updated.loc[0, "title"] = "Mid Python Developer"
     df_updated.at[0, "technologies"] = ["python", "docker"]
+    df_updated.loc[0, "salary_min_pln"] = 324000.0
 
     second_count = load_offers(df_updated, engine=sqlite_engine)
     assert second_count == 1
 
     with sqlite_engine.connect() as conn:
         offers = conn.execute(
-            text("SELECT title, updated_at FROM job_offers")
+            text(
+                "SELECT title, updated_at, salary_min_pln, salary_max_pln FROM job_offers"
+            )
         ).fetchall()
         companies = conn.execute(text("SELECT name FROM companies")).fetchall()
         linked_techs = conn.execute(
@@ -116,6 +123,8 @@ def test_load_offers_inserts_and_is_idempotent(sqlite_engine: Engine) -> None:
     assert len(offers) == 1
     assert offers[0][0] == "Mid Python Developer"
     assert offers[0][1] is not None
+    assert offers[0][2] == 324000.0
+    assert offers[0][3] == 400000.0
     assert companies == [("Acme Corp",)]
     assert linked_techs == [("docker",), ("python",)]
 
@@ -133,6 +142,8 @@ def test_load_offers_converts_nan_and_nat_to_null(sqlite_engine: Engine) -> None
                 "salary_min": float("nan"),
                 "salary_max": float("nan"),
                 "salary_currency": None,
+                "salary_min_pln": float("nan"),
+                "salary_max_pln": float("nan"),
                 "technologies": [],
                 "published_at": pd.NaT,
                 "url": "https://example.com/202",
@@ -144,10 +155,16 @@ def test_load_offers_converts_nan_and_nat_to_null(sqlite_engine: Engine) -> None
 
     with sqlite_engine.connect() as conn:
         row = conn.execute(
-            text("SELECT salary_min, salary_currency, published_at FROM job_offers")
+            text(
+                """
+                SELECT salary_min, salary_max, salary_currency,
+                       salary_min_pln, salary_max_pln, published_at
+                FROM job_offers
+                """
+            )
         ).fetchone()
 
-    assert row == (None, None, None)
+    assert row == (None, None, None, None, None, None)
 
 
 def test_load_offers_empty_dataframe(sqlite_engine: Engine) -> None:

@@ -3,9 +3,11 @@ import logging
 import re
 from pathlib import Path
 
+import httpx
 import pandas as pd
 
 from src.config import RAW_DATA_DIR
+from src.nbp import convert_to_pln, fetch_nbp_rates
 
 logging.basicConfig(
     level=logging.INFO,
@@ -25,6 +27,8 @@ OUTPUT_COLUMNS: list[str] = [
     "salary_min",
     "salary_max",
     "salary_currency",
+    "salary_min_pln",
+    "salary_max_pln",
     "technologies",
     "published_at",
     "url",
@@ -35,11 +39,13 @@ TECH_ALIASES: dict[str, str] = {
     "ts": "typescript",
     "reactjs": "react",
     "react.js": "react",
+    "react js": "react",
     "nodejs": "node.js",
     "postgres": "postgresql",
     "py": "python",
     "aws": "amazon web services",
     "k8s": "kubernetes",
+    "ror": "ruby/rails",
 }
 
 
@@ -181,7 +187,9 @@ def normalize_technologies(tags: list[object] | None) -> list[str]:
     return normalized
 
 
-def transform_offers(raw_jobs: list[dict]) -> pd.DataFrame:
+def transform_offers(
+    raw_jobs: list[dict], fx_rates: dict[str, float] | None = None
+) -> pd.DataFrame:
     """Clean and standardize raw job offers into a normalized DataFrame."""
     if not raw_jobs:
         logger.warning("Received an empty list of offers for transformation.")
@@ -227,6 +235,16 @@ def transform_offers(raw_jobs: list[dict]) -> pd.DataFrame:
     df["salary_max"] = salary_parsed.apply(lambda item: item[1])
     df["salary_currency"] = salary_parsed.apply(lambda item: item[2])
 
+    rates = fx_rates if fx_rates is not None else {"PLN": 1.0}
+    df["salary_min_pln"] = df.apply(
+        lambda r: convert_to_pln(r["salary_min"], r["salary_currency"], rates),
+        axis=1,
+    )
+    df["salary_max_pln"] = df.apply(
+        lambda r: convert_to_pln(r["salary_max"], r["salary_currency"], rates),
+        axis=1,
+    )
+
     df["technologies"] = _get_series(df, "tags", None).apply(normalize_technologies)
     df["published_at"] = pd.to_datetime(
         _get_series(df, "publication_date", None), errors="coerce", utc=True
@@ -243,14 +261,27 @@ def transform_offers(raw_jobs: list[dict]) -> pd.DataFrame:
     return cleaned_df
 
 
-def run_transform(file_path: Path | None = None) -> pd.DataFrame:
+def run_transform(
+    file_path: Path | None = None,
+    fx_rates: dict[str, float] | None = None,
+) -> pd.DataFrame:
     target_file = file_path or get_latest_raw_file()
     logger.info("Loading raw file: %s", target_file)
 
     with target_file.open("r", encoding="utf-8") as file:
         raw_jobs = json.load(file)
 
-    return transform_offers(raw_jobs)
+    rates = fx_rates
+    if rates is None:
+        try:
+            rates = fetch_nbp_rates()
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning(
+                "Could not fetch NBP rates (%s); skipping PLN conversion.", exc
+            )
+            rates = {"PLN": 1.0}
+
+    return transform_offers(raw_jobs, fx_rates=rates)
 
 
 if __name__ == "__main__":
