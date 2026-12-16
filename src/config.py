@@ -14,6 +14,12 @@ REMOTIVE_API_PARAMS = {"category": "software-dev", "limit": 100}
 
 JUSTJOIN_API_URL = "https://justjoin.it/api/candidate-api/offers"
 
+SOLIDJOBS_API_URL = "https://solid.jobs/api/offers"
+SOLIDJOBS_HEADERS = {"Accept": "application/vnd.solidjobs.jobofferlist+json"}
+
+JOBICY_API_URL = "https://jobicy.com/api/v2/remote-jobs"
+JOBICY_API_PARAMS = {"count": 50, "industry": "dev"}
+
 HTTP_TIMEOUT = 20.0
 HTTP_MAX_RETRIES = 3
 HTTP_BACKOFF_FACTOR = 1.0

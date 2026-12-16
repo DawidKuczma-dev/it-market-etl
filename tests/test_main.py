@@ -5,10 +5,11 @@ import httpx
 import pandas as pd
 import pytest
 
+from src.extract import SUPPORTED_SOURCES
 from src.main import main, parse_args, run_pipeline
 
 
-@patch("src.main.load_offers", return_value=2)
+@patch("src.main.load_offers", return_value=len(SUPPORTED_SOURCES))
 @patch("src.main.run_transform")
 @patch("src.main.run_extract")
 @patch("src.main.fetch_nbp_rates", return_value={"PLN": 1.0, "USD": 4.0})
@@ -18,35 +19,27 @@ def test_run_pipeline_full_flow(
     mock_transform: MagicMock,
     mock_load: MagicMock,
 ) -> None:
-    remotive_path = Path("data/raw/remotive_jobs_test.json")
-    justjoin_path = Path("data/raw/justjoinit_jobs_test.json")
-    mock_extract.return_value = {
-        "remotive": remotive_path,
-        "justjoinit": justjoin_path,
-    }
+    paths = {src: Path(f"data/raw/{src}_jobs_test.json") for src in SUPPORTED_SOURCES}
+    mock_extract.return_value = paths
     mock_transform.side_effect = [
-        pd.DataFrame([{"source": "remotive", "external_id": "1"}]),
-        pd.DataFrame([{"source": "justjoinit", "external_id": "2"}]),
+        pd.DataFrame([{"source": src, "external_id": str(idx)}])
+        for idx, src in enumerate(SUPPORTED_SOURCES, start=1)
     ]
 
     result = run_pipeline(skip_extract=False, source="all")
 
-    assert result == 2
+    assert result == len(SUPPORTED_SOURCES)
     mock_nbp.assert_called_once_with()
     mock_extract.assert_called_once_with(source="all")
-    assert mock_transform.call_count == 2
-    mock_transform.assert_any_call(
-        file_path=remotive_path,
-        source="remotive",
-        fx_rates={"PLN": 1.0, "USD": 4.0},
-    )
-    mock_transform.assert_any_call(
-        file_path=justjoin_path,
-        source="justjoinit",
-        fx_rates={"PLN": 1.0, "USD": 4.0},
-    )
+    assert mock_transform.call_count == len(SUPPORTED_SOURCES)
+    for src, path in paths.items():
+        mock_transform.assert_any_call(
+            file_path=path,
+            source=src,
+            fx_rates={"PLN": 1.0, "USD": 4.0},
+        )
     loaded_df = mock_load.call_args[0][0]
-    assert len(loaded_df) == 2
+    assert len(loaded_df) == len(SUPPORTED_SOURCES)
 
 
 @patch("src.main.load_offers", return_value=3)

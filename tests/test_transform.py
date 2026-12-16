@@ -115,8 +115,10 @@ def test_transform_offers_converts_salary_to_pln() -> None:
     ]
     df = transform_offers(raw_jobs, fx_rates={"PLN": 1.0, "USD": 4.0})
 
-    assert df.iloc[0]["salary_min_pln"] == 400000.0
-    assert df.iloc[0]["salary_max_pln"] == 480000.0
+    assert df.iloc[0]["salary_min"] == 100000.0
+    assert df.iloc[0]["salary_max"] == 120000.0
+    assert df.iloc[0]["salary_min_pln"] == 33333.33
+    assert df.iloc[0]["salary_max_pln"] == 40000.0
 
 
 @pytest.mark.parametrize(
@@ -198,3 +200,82 @@ def test_transform_justjoin_offers_filters_converted_currencies() -> None:
     assert row["salary_min_pln"] == 15000.0
     assert row["technologies"] == ["python", "postgresql", "docker"]
     assert row["url"] == "https://justjoin.it/job-offer/acme-python-dev-krakow"
+
+
+@pytest.mark.parametrize(
+    ("city", "remote_possible", "expected_location"),
+    [
+        ("Warszawa", "W całości", "Warszawa (remote)"),
+        ("Warszawa", "Możliwa w całości", "Warszawa (remote)"),
+        ("Warszawa", "Dowolnie", "Warszawa (remote)"),
+        (None, "W całości", "Remote"),
+        ("Kraków", "Możliwa częściowo", "Kraków (hybrid)"),
+        ("Kraków", "Stacjonarnie lub zdalnie", "Kraków (hybrid)"),
+        ("Gdańsk", "Brak", "Gdańsk (office)"),
+        (None, "Brak", "Poland (office)"),
+        ("Wrocław", "Inny tryb", "Wrocław"),
+    ],
+)
+def test_transform_solidjobs_remote_possible_variants(
+    city: str | None,
+    remote_possible: str,
+    expected_location: str,
+) -> None:
+    raw_jobs = [
+        {
+            "id": 101,
+            "jobTitle": "Backend Developer",
+            "companyName": "Acme",
+            "companyCity": city,
+            "remotePossible": remote_possible,
+        }
+    ]
+    df = transform_offers(raw_jobs, source="solidjobs", fx_rates={"PLN": 1.0})
+    assert df.iloc[0]["location"] == expected_location
+
+
+@pytest.mark.parametrize(
+    ("salary_range", "expected_min", "expected_max"),
+    [
+        (
+            {
+                "lowerBound": 16000.0,
+                "upperBound": None,
+                "currency": "PLN",
+                "employmentType": "B2B",
+                "salaryPeriod": "Month",
+            },
+            16000.0,
+            16000.0,
+        ),
+        (
+            {
+                "lowerBound": None,
+                "upperBound": 24000.0,
+                "currency": "PLN",
+                "employmentType": "B2B",
+                "salaryPeriod": "Month",
+            },
+            24000.0,
+            24000.0,
+        ),
+    ],
+)
+def test_transform_solidjobs_single_bound_salary(
+    salary_range: dict[str, object],
+    expected_min: float,
+    expected_max: float,
+) -> None:
+    raw_jobs = [
+        {
+            "id": 202,
+            "jobTitle": "Data Engineer",
+            "companyName": "Acme",
+            "salaryRange": salary_range,
+        }
+    ]
+    df = transform_offers(raw_jobs, source="solidjobs", fx_rates={"PLN": 1.0})
+    assert df.iloc[0]["salary_min"] == expected_min
+    assert df.iloc[0]["salary_max"] == expected_max
+    assert df.iloc[0]["salary_min_pln"] == expected_min
+    assert df.iloc[0]["salary_max_pln"] == expected_max

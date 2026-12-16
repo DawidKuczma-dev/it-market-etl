@@ -1,6 +1,8 @@
+import html
 import json
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -259,19 +261,95 @@ def _extract_justjoin_skills(row: pd.Series) -> list[str]:
     return normalize_technologies(raw_names)
 
 
+SOLIDJOBS_REMOTE_MODES: dict[str, str] = {
+    "w całości": "remote",
+    "możliwa w całości": "remote",
+    "zdalnie": "remote",
+    "remote": "remote",
+    "dowolnie": "remote",
+    "możliwa częściowo": "hybrid",
+    "stacjonarnie lub zdalnie": "hybrid",
+    "hybrydowo": "hybrid",
+    "hybrid": "hybrid",
+    "brak": "office",
+    "stacjonarnie": "office",
+    "office": "office",
+}
+
+
+def _normalize_solidjobs_remote_mode(raw_remote: object) -> str:
+    if isinstance(raw_remote, bool):
+        return "remote" if raw_remote else "office"
+    if not isinstance(raw_remote, str):
+        return ""
+
+    cleaned = " ".join(raw_remote.strip().lower().split())
+    if not cleaned:
+        return ""
+    if cleaned in SOLIDJOBS_REMOTE_MODES:
+        return SOLIDJOBS_REMOTE_MODES[cleaned]
+    if (
+        "częściowo" in cleaned
+        or "hybryd" in cleaned
+        or ("stacjonarn" in cleaned and "zdaln" in cleaned)
+    ):
+        return "hybrid"
+    if "całości" in cleaned or "zdaln" in cleaned or "dowoln" in cleaned:
+        return "remote"
+    if "brak" in cleaned or "stacjonarn" in cleaned:
+        return "office"
+    return ""
+
+
+def _format_solidjobs_location(row: pd.Series) -> str:
+    city = str(row.get("companyCity") or "").strip()
+    mode = _normalize_solidjobs_remote_mode(row.get("remotePossible"))
+
+    if city and mode:
+        if city.lower() == "remote" and mode == "remote":
+            return "Remote"
+        return f"{city} ({mode})"
+    if city:
+        return city
+    if mode == "remote":
+        return "Remote"
+    if mode:
+        return f"Poland ({mode})"
+    return "Poland"
+
+
+def _normalize_to_monthly(amount: float | None, period: str) -> float | None:
+    if amount is None:
+        return None
+    if period == "year":
+        return amount / 12.0
+    return amount
+
+
+def _detect_remotive_period(raw_salary: object) -> str:
+    if isinstance(raw_salary, str) and re.search(
+        r"(/|\bper\b)\s*(m|mo|month)\b|\bmonthly\b",
+        raw_salary,
+        re.IGNORECASE,
+    ):
+        return "month"
+    return "year"
+
+
 def _attach_pln_salaries(
     df: pd.DataFrame,
     fx_rates: dict[str, float] | None,
+    period_col: str | None = None,
 ) -> pd.DataFrame:
     rates = fx_rates if fx_rates is not None else {"PLN": 1.0}
-    df["salary_min_pln"] = df.apply(
-        lambda r: convert_to_pln(r["salary_min"], r["salary_currency"], rates),
-        axis=1,
-    )
-    df["salary_max_pln"] = df.apply(
-        lambda r: convert_to_pln(r["salary_max"], r["salary_currency"], rates),
-        axis=1,
-    )
+
+    def _convert_row(row: pd.Series, col: str) -> float | None:
+        period = str(row[period_col]) if period_col and period_col in row else "month"
+        monthly_amount = _normalize_to_monthly(row[col], period)
+        return convert_to_pln(monthly_amount, row["salary_currency"], rates)
+
+    df["salary_min_pln"] = df.apply(lambda r: _convert_row(r, "salary_min"), axis=1)
+    df["salary_max_pln"] = df.apply(lambda r: _convert_row(r, "salary_max"), axis=1)
     return df
 
 
@@ -311,11 +389,13 @@ def _transform_remotive(
     )
     df["experience_level"] = df["title"].apply(infer_experience_level)
 
-    salary_parsed = _get_series(df, "salary", None).apply(parse_salary)
+    raw_salaries = _get_series(df, "salary", None)
+    salary_parsed = raw_salaries.apply(parse_salary)
     df["salary_min"] = salary_parsed.apply(lambda item: item[0])
     df["salary_max"] = salary_parsed.apply(lambda item: item[1])
     df["salary_currency"] = salary_parsed.apply(lambda item: item[2])
-    df = _attach_pln_salaries(df, fx_rates)
+    df["_salary_period"] = raw_salaries.apply(_detect_remotive_period)
+    df = _attach_pln_salaries(df, fx_rates, period_col="_salary_period")
 
     df["technologies"] = _get_series(df, "tags", None).apply(normalize_technologies)
     df["published_at"] = pd.to_datetime(
@@ -402,6 +482,197 @@ def _transform_justjoin(
     return cleaned_df
 
 
+def _parse_solidjobs_salary(
+    salary_range: object,
+) -> tuple[float | None, float | None, str | None, str, str]:
+    if not isinstance(salary_range, dict):
+        return None, None, None, "unknown", "month"
+
+    raw_type = salary_range.get("employmentType")
+    job_type = (
+        str(raw_type).strip().lower()
+        if isinstance(raw_type, str) and raw_type.strip()
+        else "unknown"
+    )
+    raw_period = str(salary_range.get("salaryPeriod") or "").strip().lower()
+    if raw_period in ("hour", "hourly"):
+        return None, None, None, job_type, "hour"
+    period = "year" if raw_period in ("year", "yearly", "annual") else "month"
+
+    low = salary_range.get("lowerBound")
+    high = salary_range.get("upperBound")
+    raw_currency = salary_range.get("currency")
+    if (low is None and high is None) or not isinstance(raw_currency, str):
+        return None, None, None, job_type, period
+
+    currency = raw_currency.strip().upper()
+    if not currency:
+        return None, None, None, job_type, period
+
+    lo = float(low if low is not None else high)
+    hi = float(high if high is not None else low)
+    return min(lo, hi), max(lo, hi), currency, job_type, period
+
+
+def _extract_solidjobs_skills(items: object) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    raw_names = [item.get("name") if isinstance(item, dict) else item for item in items]
+    return normalize_technologies(raw_names)
+
+
+def _transform_solidjobs(
+    raw_jobs: list[dict],
+    fx_rates: dict[str, float] | None = None,
+) -> pd.DataFrame:
+    df = pd.DataFrame(raw_jobs)
+    required = {"id", "jobTitle", "companyName"}
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(f"Missing required columns in input data: {sorted(missing)}")
+
+    initial_count = len(df)
+    df = df.dropna(subset=["id", "jobTitle", "companyName"]).copy()
+    df["external_id"] = df["id"].astype(str).str.strip()
+    df["title"] = df["jobTitle"].astype(str).str.strip()
+    df["company_name"] = df["companyName"].astype(str).str.strip()
+    df = df[
+        (df["external_id"] != "") & (df["title"] != "") & (df["company_name"] != "")
+    ].drop_duplicates(subset=["external_id"])
+
+    if df.empty:
+        return pd.DataFrame(columns=OUTPUT_COLUMNS)
+
+    df["source"] = "solidjobs"
+    df["location"] = df.apply(_format_solidjobs_location, axis=1)
+    df["experience_level"] = df.apply(
+        lambda r: normalize_experience_level(r.get("experienceLevel"), r["title"]),
+        axis=1,
+    )
+
+    parsed_sal = _get_series(df, "salaryRange", None).apply(_parse_solidjobs_salary)
+    df["salary_min"] = parsed_sal.apply(lambda item: item[0])
+    df["salary_max"] = parsed_sal.apply(lambda item: item[1])
+    df["salary_currency"] = parsed_sal.apply(lambda item: item[2])
+    df["job_type"] = parsed_sal.apply(lambda item: item[3])
+    df["_salary_period"] = parsed_sal.apply(lambda item: item[4])
+    df = _attach_pln_salaries(df, fx_rates, period_col="_salary_period")
+
+    df["technologies"] = _get_series(df, "requiredSkills", None).apply(
+        _extract_solidjobs_skills
+    )
+    df["published_at"] = pd.to_datetime(
+        _get_series(df, "validFrom", None), errors="coerce", utc=True
+    )
+    raw_urls = _get_series(df, "jobOfferUrl", "").fillna("").astype(str).str.strip()
+    df["url"] = raw_urls.apply(
+        lambda u: (
+            u
+            if u.startswith("http")
+            else (f"https://solid.jobs/offer/{u.lstrip('/')}" if u else "")
+        )
+    )
+
+    cleaned_df = df[OUTPUT_COLUMNS]
+    logger.info(
+        "Transformed Solid.jobs offers: %d -> %d unique records.",
+        initial_count,
+        len(cleaned_df),
+    )
+    return cleaned_df
+
+
+def _parse_jobicy_salary(
+    row: pd.Series,
+) -> tuple[float | None, float | None, str | None, str]:
+    raw_period = str(row.get("salaryPeriod") or "").strip().lower()
+    if raw_period in ("hour", "hourly"):
+        return None, None, None, "hour"
+    period = "year" if raw_period in ("year", "yearly", "annual") else "month"
+
+    raw_min = pd.to_numeric(row.get("salaryMin"), errors="coerce")
+    raw_max = pd.to_numeric(row.get("salaryMax"), errors="coerce")
+    raw_currency = row.get("salaryCurrency")
+    if (pd.isna(raw_min) and pd.isna(raw_max)) or not isinstance(raw_currency, str):
+        return None, None, None, period
+
+    currency = raw_currency.strip().upper()
+    if not currency:
+        return None, None, None, period
+
+    lo = float(raw_min if not pd.isna(raw_min) else raw_max)
+    hi = float(raw_max if not pd.isna(raw_max) else raw_min)
+    return min(lo, hi), max(lo, hi), currency, period
+
+
+def _transform_jobicy(
+    raw_jobs: list[dict],
+    fx_rates: dict[str, float] | None = None,
+) -> pd.DataFrame:
+    df = pd.DataFrame(raw_jobs)
+    required = {"id", "jobTitle", "companyName"}
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(f"Missing required columns in input data: {sorted(missing)}")
+
+    initial_count = len(df)
+    df = df.dropna(subset=["id", "jobTitle", "companyName"]).copy()
+    df["external_id"] = df["id"].astype(str).str.strip()
+    df["title"] = df["jobTitle"].astype(str).str.strip().apply(html.unescape)
+    df["company_name"] = df["companyName"].astype(str).str.strip().apply(html.unescape)
+    df = df[
+        (df["external_id"] != "") & (df["title"] != "") & (df["company_name"] != "")
+    ].drop_duplicates(subset=["external_id"])
+
+    if df.empty:
+        return pd.DataFrame(columns=OUTPUT_COLUMNS)
+
+    df["source"] = "jobicy"
+    df["experience_level"] = df.apply(
+        lambda r: normalize_experience_level(r.get("jobLevel"), r["title"]),
+        axis=1,
+    )
+    df["location"] = (
+        _get_series(df, "jobGeo", "Remote").fillna("Remote").astype(str).str.strip()
+    )
+    df["job_type"] = _get_series(df, "jobType", "unknown").apply(
+        lambda jt: (
+            str(jt[0]).strip().lower().replace("-", "_")
+            if isinstance(jt, list) and jt
+            else "unknown"
+        )
+    )
+
+    parsed_sal = df.apply(_parse_jobicy_salary, axis=1)
+    df["salary_min"] = parsed_sal.apply(lambda item: item[0])
+    df["salary_max"] = parsed_sal.apply(lambda item: item[1])
+    df["salary_currency"] = parsed_sal.apply(lambda item: item[2])
+    df["_salary_period"] = parsed_sal.apply(lambda item: item[3])
+    df = _attach_pln_salaries(df, fx_rates, period_col="_salary_period")
+
+    df["technologies"] = [[] for _ in range(len(df))]
+    df["published_at"] = pd.to_datetime(
+        _get_series(df, "pubDate", None), errors="coerce", utc=True
+    )
+    df["url"] = _get_series(df, "url", "").fillna("").astype(str).str.strip()
+
+    cleaned_df = df[OUTPUT_COLUMNS]
+    logger.info(
+        "Transformed Jobicy offers: %d -> %d unique records.",
+        initial_count,
+        len(cleaned_df),
+    )
+    return cleaned_df
+
+
+TRANSFORMERS: dict[str, Callable[..., pd.DataFrame]] = {
+    "remotive": _transform_remotive,
+    "justjoinit": _transform_justjoin,
+    "solidjobs": _transform_solidjobs,
+    "jobicy": _transform_jobicy,
+}
+
+
 def transform_offers(
     raw_jobs: list[dict],
     source: str = "remotive",
@@ -411,16 +682,16 @@ def transform_offers(
         logger.warning("Received empty offer list for source=%s.", source)
         return pd.DataFrame(columns=OUTPUT_COLUMNS)
 
-    if source == "remotive":
-        return _transform_remotive(raw_jobs, fx_rates=fx_rates)
-    if source == "justjoinit":
-        return _transform_justjoin(raw_jobs, fx_rates=fx_rates)
-    raise ValueError(f"Unsupported source: {source}")
+    transformer = TRANSFORMERS.get(source)
+    if transformer is None:
+        raise ValueError(f"Unsupported source: {source}")
+    return transformer(raw_jobs, fx_rates=fx_rates)
 
 
 def _detect_source_from_filename(file_path: Path) -> str:
-    if file_path.name.startswith("justjoinit_jobs_"):
-        return "justjoinit"
+    for source in TRANSFORMERS:
+        if file_path.name.startswith(f"{source}_jobs_"):
+            return source
     return "remotive"
 
 

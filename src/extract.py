@@ -1,19 +1,22 @@
 import json
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
 from src.config import (
+    JOBICY_API_PARAMS,
+    JOBICY_API_URL,
     JUSTJOIN_API_URL,
     RAW_DATA_DIR,
     REMOTIVE_API_PARAMS,
     REMOTIVE_API_URL,
+    SOLIDJOBS_API_URL,
+    SOLIDJOBS_HEADERS,
 )
 from src.http_client import get_json_with_retry
 
 logger = logging.getLogger(__name__)
-
-SUPPORTED_SOURCES = ("remotive", "justjoinit")
 
 
 def fetch_remotive_offers(
@@ -45,6 +48,44 @@ def fetch_justjoin_offers(url: str = JUSTJOIN_API_URL) -> list[dict]:
     return jobs
 
 
+def fetch_solidjobs_offers(url: str = SOLIDJOBS_API_URL) -> list[dict]:
+    logger.info("Fetching Solid.jobs offers from %s", url)
+    payload = get_json_with_retry(url, headers=SOLIDJOBS_HEADERS)
+    if isinstance(payload, list):
+        jobs = payload
+    elif isinstance(payload, dict) and isinstance(payload.get("offers"), list):
+        jobs = payload["offers"]
+    else:
+        raise ValueError("Unexpected response format from Solid.jobs API.")
+    logger.info("Fetched %d offers from Solid.jobs.", len(jobs))
+    return jobs
+
+
+def fetch_jobicy_offers(
+    url: str = JOBICY_API_URL,
+    params: dict | None = None,
+) -> list[dict]:
+    query_params = params if params is not None else JOBICY_API_PARAMS
+    logger.info("Fetching Jobicy offers from %s", url)
+    payload = get_json_with_retry(url, params=query_params)
+    if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+        raise ValueError(
+            "Unexpected response format from Jobicy API: missing 'jobs' list."
+        )
+    jobs = payload["jobs"]
+    logger.info("Fetched %d offers from Jobicy.", len(jobs))
+    return jobs
+
+
+EXTRACTORS: dict[str, Callable[[], list[dict]]] = {
+    "remotive": fetch_remotive_offers,
+    "justjoinit": fetch_justjoin_offers,
+    "solidjobs": fetch_solidjobs_offers,
+    "jobicy": fetch_jobicy_offers,
+}
+SUPPORTED_SOURCES: tuple[str, ...] = tuple(EXTRACTORS.keys())
+
+
 def save_raw_offers(
     jobs: list[dict],
     source: str = "remotive",
@@ -66,14 +107,14 @@ def run_extract(
 ) -> dict[str, Path]:
     if source == "all":
         sources = SUPPORTED_SOURCES
-    elif source in SUPPORTED_SOURCES:
+    elif source in EXTRACTORS:
         sources = (source,)
     else:
         raise ValueError(f"Unsupported source: {source}")
 
     saved_files: dict[str, Path] = {}
     for src in sources:
-        jobs = fetch_remotive_offers() if src == "remotive" else fetch_justjoin_offers()
+        jobs = EXTRACTORS[src]()
         saved_files[src] = save_raw_offers(jobs, source=src, output_dir=output_dir)
 
     return saved_files
